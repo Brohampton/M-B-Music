@@ -405,14 +405,20 @@ fun PlaylistDetail(playlist: Playlist, state: PlayerState, bottomPad: Dp, onBack
             item { CenterMessage("🏷️", "No songs in this playlist have that tag.", null, null) }
         }
         itemsIndexed(list, key = { _, e -> "${e.first}:${e.second.id}" }) { index, (pos, song) ->
-            SongRow(
-                song, state, Modifier.animateItem().enter(index),
-                trailing = if (editing) @Composable {
-                    MoveButtons(pos, all.lastIndex, onMove = { to -> state.movePlaylistSong(playlist.id, pos, to) }) {
-                        state.removeFromPlaylist(playlist.id, song.uri.toString())
-                    }
-                } else null,
-            ) { state.playPlaylist(playlist, songs, index) }
+            val rowModifier = Modifier.animateItem().enter(index)
+            if (editing) {
+                // Edit mode: ⤒ ↑ ↓ and remove buttons on each song
+                SongRow(
+                    song, state, rowModifier,
+                    trailing = {
+                        MoveButtons(pos, all.lastIndex, onMove = { to -> state.movePlaylistSong(playlist.id, pos, to) }) {
+                            state.removeFromPlaylist(playlist.id, song.uri.toString())
+                        }
+                    },
+                ) { state.playPlaylist(playlist, songs, index) }
+            } else {
+                SongRow(song, state, rowModifier) { state.playPlaylist(playlist, songs, index) }
+            }
         }
     }
 
