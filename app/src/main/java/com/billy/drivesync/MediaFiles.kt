@@ -53,6 +53,15 @@ object MediaFiles {
         return cleaned.ifEmpty { "_" }
     }
 
+    /**
+     * The same song can be written as content://media/external_primary/audio/media/123 (how sync saves it)
+     * or content://media/external/audio/media/123 (how the library lists it). This turns either into the
+     * library form, so playlists, sharing and sync all agree on which song is which.
+     */
+    fun libraryUri(uri: String): String? = runCatching {
+        ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, ContentUris.parseId(Uri.parse(uri))).toString()
+    }.getOrNull()
+
     fun exists(cr: ContentResolver, uri: Uri): Boolean = runCatching {
         cr.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.moveToFirst() } ?: false
     }.getOrDefault(false)

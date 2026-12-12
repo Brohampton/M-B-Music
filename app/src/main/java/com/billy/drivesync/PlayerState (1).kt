@@ -75,8 +75,7 @@ class PlayerState(private val appContext: android.content.Context) {
         }
     }
 
-    private fun driveToUri(): Map<String, String> =
-        SyncState.load(appContext).entries.mapValues { it.value.uri }
+    private fun driveToUri(): Map<String, String> = ShareSync.idMaps(appContext).second
 
     /** One-time copy of a friend's playlist into your library (yours to edit). */
     fun copyFriendPlaylist(friend: FriendShare, sp: SharedPlaylist): Playlist {

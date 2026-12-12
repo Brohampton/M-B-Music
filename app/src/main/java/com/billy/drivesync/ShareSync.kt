@@ -60,14 +60,15 @@ object ShareSync {
         })
     }
 
-    /** Phone file address ↔ Drive file ID, from the sync records. */
-    private fun idMaps(ctx: Context): Pair<Map<String, String>, Map<String, String>> {
+    /** Phone song address (library form) ↔ Drive file ID, from the sync records. */
+    fun idMaps(ctx: Context): Pair<Map<String, String>, Map<String, String>> {
         val entries = SyncState.load(ctx).entries
         val uriToDrive = HashMap<String, String>()
         val driveToUri = HashMap<String, String>()
         for ((driveId, e) in entries) {
-            uriToDrive[e.uri] = driveId
-            driveToUri[driveId] = e.uri
+            val lib = MediaFiles.libraryUri(e.uri) ?: continue
+            uriToDrive[lib] = driveId
+            driveToUri[driveId] = lib
         }
         return uriToDrive to driveToUri
     }
@@ -103,7 +104,7 @@ object ShareSync {
         val mine = PlaylistStore.load(ctx).filter { !it.isLinked && (it.shared || prefs.shareAll) }
         val myShare = FriendShare(
             email, name, "Samsung", System.currentTimeMillis(),
-            mine.map { p -> SharedPlaylist(p.id, p.name, p.songIds.mapNotNull { uriToDrive[it] }, p.shuffle, p.repeat) },
+            mine.map { p -> SharedPlaylist(p.id, p.name, p.songIds.mapNotNull { uriToDrive[MediaFiles.libraryUri(it) ?: it] }, p.shuffle, p.repeat) },
         )
         val body = friendJson(myShare)
         val hash = sha(body.toString().replace(Regex("\"updated\":\\d+"), ""))
