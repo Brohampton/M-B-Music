@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brand">#2E7D5B</color>
+    <color name="icon_bg">#1F3B2F</color>
+    <color name="icon_fg">#FFFFFF</color>
+
+    <style name="Theme.DriveSync" parent="Theme.Material3.DayNight">
+        <item name="colorPrimary">@color/brand</item>
+    </style>
+
+    <!-- The player draws its own screens with Compose -->
+    <color name="night">#0A0C0F</color>
+    <style name="Theme.DriveSync.Player" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/brand</item>
+        <item name="android:windowBackground">@color/night</item>
+    </style>
+</resources>
