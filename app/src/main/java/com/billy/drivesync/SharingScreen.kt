@@ -107,7 +107,7 @@ fun SharingScreen(state: PlayerState, onClose: () -> Unit) {
                     prefs.myEmail?.let { Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     Spacer(Modifier.height(10.dp))
                     ToggleRow("Share all my playlists", "Every playlist you make is shared automatically.", state.shareAll) {
-                        state.setShareAll(it); syncNow()
+                        state.changeShareAll(it); syncNow()
                     }
                     Text(
                         "Or share them one by one with the Share button on a playlist.",

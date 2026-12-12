@@ -55,7 +55,7 @@ class PlayerState(private val appContext: android.content.Context) {
 
     fun setPlaylistShared(id: String, on: Boolean) = updatePlaylist(id) { it.copy(shared = on) }
 
-    fun setShareAll(on: Boolean) {
+    fun changeShareAll(on: Boolean) {
         Prefs(appContext).shareAll = on
         shareAll = on
     }
