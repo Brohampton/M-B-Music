@@ -1,8 +1,8 @@
 // Lets the app open with no internet. Songs themselves live in IndexedDB, not here.
-const CACHE = "drive-music-v1";
+const CACHE = "drive-music-v3";
 const SHELL = [
   "./", "index.html", "app.js", "config.js", "jsmediatags.min.js",
-  "manifest.webmanifest", "icon-192.png", "icon-512.png", "apple-touch-icon.png",
+  "manifest.webmanifest", "privacy.html", "icon-192.png", "icon-512.png", "apple-touch-icon.png",
 ];
 
 self.addEventListener("install", (e) => {

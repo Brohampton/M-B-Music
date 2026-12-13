@@ -22,6 +22,10 @@ data class Song(
     val dateAdded: Long,
     /** Every artist on the song, including featured ones. */
     val artists: List<String>,
+    /** Sorted automatically (see SmartSort). */
+    val language: String = "Other",
+    val autoGenre: String = "Other",
+    val isLove: Boolean = false,
 ) {
     fun toMediaItem(): MediaItem = MediaItem.Builder()
         .setMediaId(uri.toString())
@@ -37,7 +41,7 @@ data class Song(
         .build()
 }
 
-/** Every song on the phone, from Android's media database (includes Music/DriveSync). */
+/** Only songs that came from your Google Drive folder (Music/DriveSync). Other music on the phone is ignored. */
 object Library {
     private const val UNKNOWN = "<unknown>"
 
@@ -55,9 +59,8 @@ object Library {
             MediaStore.Audio.Media.DISPLAY_NAME,
             MediaStore.Audio.Media.DATE_ADDED,
         )
-        // Music files, plus anything in our sync folder even if Android didn't tag it as music.
-        val selection = "(${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?)" +
-            " AND ${MediaStore.Audio.Media.IS_PENDING} = 0"
+        // Drive songs only: everything in the sync folder (and its subfolders), nothing else on the phone.
+        val selection = "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ? AND ${MediaStore.Audio.Media.IS_PENDING} = 0"
         val args = arrayOf("${MediaFiles.ROOT}%")
         val songs = ArrayList<Song>()
         runCatching {
@@ -85,18 +88,24 @@ object Library {
                         }
                     }
                     val artistName = artist ?: "Unknown artist"
+                    val allArtists = Artists.split(artist ?: "", title).ifEmpty { listOf(artistName) }
+                    val tagGenre = clean(c.getString(iGenre)) ?: "Unknown genre"
+                    val album = clean(c.getString(iAlbum)) ?: "Unknown album"
                     songs += Song(
                         id = id,
                         uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id),
                         title = title,
                         artist = artistName,
-                        album = clean(c.getString(iAlbum)) ?: "Unknown album",
+                        album = album,
                         albumId = c.getLong(iAlbumId),
-                        genre = clean(c.getString(iGenre)) ?: "Unknown genre",
+                        genre = tagGenre,
                         durationMs = c.getLong(iDur),
                         folder = (c.getString(iPath) ?: "").trimEnd('/').ifEmpty { "Internal storage" },
                         dateAdded = c.getLong(iAdded),
-                        artists = Artists.split(artist ?: "", title).ifEmpty { listOf(artistName) },
+                        artists = allArtists,
+                        language = SmartSort.language(title, artistName, album),
+                        autoGenre = SmartSort.genreFor(ctx, tagGenre, allArtists),
+                        isLove = SmartSort.isLoveSong(title),
                     )
                 }
             }

@@ -114,6 +114,10 @@ object SyncEngine {
             }
 
             // 2. Songs gone from Drive: never delete automatically — ask first.
+            // (If the same phone file is now linked to a song in the new folder — e.g. after switching
+            // Google accounts — just forget the old record so the file is never offered for deletion.)
+            val urisInUse = state.entries.filterKeys { it in remoteIds }.values.map { it.uri }.toHashSet()
+            state.entries.entries.removeAll { (id, e) -> id !in remoteIds && e.uri in urisInUse }
             var newlyRemoved = 0
             for ((id, e) in state.entries) {
                 if (id !in remoteIds && !e.excluded && !e.pendingRemoval) {

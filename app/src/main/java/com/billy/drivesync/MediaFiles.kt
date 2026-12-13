@@ -25,6 +25,10 @@ object MediaFiles {
         "opus" to "audio/ogg", "wav" to "audio/x-wav", "wma" to "audio/x-ms-wma",
         "amr" to "audio/amr", "aif" to "audio/x-aiff", "aiff" to "audio/x-aiff",
         "mka" to "audio/x-matroska", "mid" to "audio/midi", "midi" to "audio/midi",
+        "m4b" to "audio/mp4", "m4p" to "audio/mp4", "mp2" to "audio/mpeg", "mpga" to "audio/mpeg", "mp1" to "audio/mpeg",
+        "weba" to "audio/webm", "webm" to "audio/webm", "3gp" to "audio/3gpp", "3ga" to "audio/3gpp", "aifc" to "audio/x-aiff",
+        "caf" to "audio/x-caf", "ape" to "audio/x-ape", "wv" to "audio/x-wavpack", "alac" to "audio/mp4", "dsf" to "audio/x-dsf",
+        "ac3" to "audio/ac3", "eac3" to "audio/eac3", "awb" to "audio/amr-wb", "spx" to "audio/ogg",
     )
 
     private val collection: Uri

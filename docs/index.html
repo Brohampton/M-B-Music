@@ -247,6 +247,13 @@
   .avatar { width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 18px; color: #fff; flex: none; }
   .sheethead .title .s { font-size: 13px; color: var(--muted); }
   .pill:disabled { opacity: .4; }
+  .missing { display: flex; align-items: center; gap: 12px; margin: 4px 16px 10px; padding: 12px 14px; border-radius: 14px;
+             background: linear-gradient(135deg, rgba(62,224,143,.14), rgba(25,184,214,.10)); border: 1px solid rgba(62,224,143,.25); }
+  .missing > svg { color: var(--a1); flex: none; animation: spin 2.4s linear infinite; }
+  .missing > div { flex: 1; min-width: 0; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #syncbanner .bprog { height: 3px; border-radius: 2px; background: rgba(255,255,255,.12); margin-top: 6px; overflow: hidden; }
+  #syncbanner .bprog div { height: 100%; background: var(--grad); transition: width .4s var(--ease); }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 </style>
 </head>
@@ -351,7 +358,6 @@
         <h3 data-onphone>On this phone</h3>
         <div class="muted" id="storage"></div>
         <div class="muted" style="margin-top:6px">Keep the app open while it syncs. Songs then play with no internet.</div>
-        <button class="btn" data-import-btn="1">Import songs from this phone</button>
       </div>
       <div class="card2">
         <h3>Activity</h3>

@@ -127,6 +127,19 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    private var genreJob: Job? = null
+
+    /** In the background, look up genres for artists we haven't seen (Apple's public catalog), then re-sort. */
+    private fun learnGenres() {
+        if (genreJob?.isActive == true) return
+        val artists = state.songs.flatMap { it.artists }.toSet()
+        genreJob = lifecycleScope.launch {
+            if (SmartSort.learnArtistGenres(this@PlayerActivity, artists)) {
+                state.songs = Library.load(this@PlayerActivity)
+            }
+        }
+    }
+
     private fun reload() {
         lifecycleScope.launch {
             state.hasPermission = hasAudioPermission()
@@ -136,6 +149,7 @@ class PlayerActivity : ComponentActivity() {
             }
             state.songs = Library.load(this@PlayerActivity)
             state.loading = false
+            learnGenres()
         }
     }
 }

@@ -14,11 +14,15 @@ data class DriveItem(
     val mimeType: String,
     val md5: String?,
     val size: Long,
+    /** For Drive shortcuts: the real file/folder the shortcut points to. */
+    val targetId: String? = null,
+    val targetMime: String? = null,
 ) {
     val isFolder: Boolean get() = mimeType == FOLDER_MIME
 
     companion object {
         const val FOLDER_MIME = "application/vnd.google-apps.folder"
+        const val SHORTCUT_MIME = "application/vnd.google-apps.shortcut"
     }
 }
 
@@ -58,7 +62,7 @@ object DriveApi {
             if (foldersOnly) q += " and mimeType='${DriveItem.FOLDER_MIME}'"
             val url = StringBuilder(FILES)
                 .append("?q=").append(enc(q))
-                .append("&fields=").append(enc("nextPageToken,files(id,name,mimeType,md5Checksum,size)"))
+                .append("&fields=").append(enc("nextPageToken,files(id,name,mimeType,md5Checksum,size,shortcutDetails(targetId,targetMimeType))"))
                 .append("&orderBy=").append(enc("folder,name"))
                 .append("&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true")
             if (pageToken != null) url.append("&pageToken=").append(enc(pageToken))
@@ -73,12 +77,15 @@ object DriveApi {
             if (files != null) {
                 for (i in 0 until files.length()) {
                     val f = files.getJSONObject(i)
+                    val sc = f.optJSONObject("shortcutDetails")
                     out += DriveItem(
                         id = f.getString("id"),
                         name = f.getString("name"),
                         mimeType = f.optString("mimeType"),
                         md5 = f.optString("md5Checksum").ifEmpty { null },
                         size = f.optString("size").toLongOrNull() ?: 0L,
+                        targetId = sc?.optString("targetId")?.ifEmpty { null },
+                        targetMime = sc?.optString("targetMimeType")?.ifEmpty { null },
                     )
                 }
             }
@@ -92,14 +99,19 @@ object DriveApi {
         val songs = ArrayList<RemoteSong>()
         val queue = ArrayDeque<Pair<String, String>>()
         val seen = HashSet<String>()
+        val songIds = HashSet<String>()
         queue.addLast(rootId to "")
         seen.add(rootId)
         while (queue.isNotEmpty()) {
             val (folderId, relDir) = queue.removeFirst()
-            for (item in listChildren(token, folderId)) {
+            for (raw in listChildren(token, folderId)) {
+                // Follow Drive shortcuts to the real song/folder they point to.
+                val item = if (raw.mimeType == DriveItem.SHORTCUT_MIME && raw.targetId != null) {
+                    raw.copy(id = raw.targetId, mimeType = raw.targetMime ?: "", md5 = null, size = 0L)
+                } else raw
                 if (item.isFolder) {
                     if (seen.add(item.id)) queue.addLast(item.id to relDir + MediaFiles.sanitize(item.name) + "/")
-                } else if (MediaFiles.isAudio(item.name, item.mimeType)) {
+                } else if (MediaFiles.isAudio(item.name, item.mimeType) && songIds.add(item.id)) {
                     songs += RemoteSong(item, relDir)
                 }
             }

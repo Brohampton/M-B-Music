@@ -110,7 +110,7 @@ private fun writeAtomic(f: File, text: String) {
 
 /** How a list of songs is ordered on screen. */
 enum class SortMode(val label: String) {
-    CUSTOM("Custom order"), TITLE("Title A–Z"), ARTIST("Artist"), ALBUM("Album"), RECENT("Recently added"),
+    CUSTOM("Custom order"), TITLE("Title A–Z"), ARTIST("Artist"), ALBUM("Album"), GENRE("Genre"), LANGUAGE("Language"), RECENT("Recently added"),
 }
 
 fun sortSongs(list: List<Song>, mode: SortMode): List<Song> = when (mode) {
@@ -118,5 +118,7 @@ fun sortSongs(list: List<Song>, mode: SortMode): List<Song> = when (mode) {
     SortMode.TITLE -> list.sortedBy { it.title.lowercase() }
     SortMode.ARTIST -> list.sortedWith(compareBy({ it.artist.lowercase() }, { it.album.lowercase() }, { it.title.lowercase() }))
     SortMode.ALBUM -> list.sortedWith(compareBy({ it.album.lowercase() }, { it.title.lowercase() }))
+    SortMode.GENRE -> list.sortedWith(compareBy({ it.autoGenre == "Other" }, { it.autoGenre.lowercase() }, { it.artist.lowercase() }, { it.title.lowercase() }))
+    SortMode.LANGUAGE -> list.sortedWith(compareBy({ it.language == "Other" }, { it.language }, { it.artist.lowercase() }, { it.title.lowercase() }))
     SortMode.RECENT -> list.sortedByDescending { it.dateAdded }
 }

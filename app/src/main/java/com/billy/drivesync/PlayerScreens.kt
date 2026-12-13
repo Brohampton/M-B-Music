@@ -91,13 +91,15 @@ import kotlinx.coroutines.delay
 
 // ---------------------------------------------------------------- Main screen
 
-private val TABS = listOf("Songs", "Playlists", "Tags", "Artists", "Albums", "Genres", "Folders")
+private val TABS = listOf("Songs", "Playlists", "Tags", "Artists", "Albums", "Genres", "Languages", "Folders")
 private const val TAB_SONGS = 0
 private const val TAB_PLAYLISTS = 1
 private const val TAB_TAGS = 2
 private const val TAB_ARTISTS = 3
 private const val TAB_ALBUMS = 4
-private const val TAB_FOLDERS = 6
+private const val TAB_GENRES = 5
+private const val TAB_LANGUAGES = 6
+private const val TAB_FOLDERS = 7
 
 private data class Group(val key: String, val title: String, val subtitle: String, val songs: List<Song>)
 
@@ -187,7 +189,7 @@ fun PlayerApp(state: PlayerState, onOpenSync: () -> Unit, onGrantPermission: () 
                     )
                     state.loading -> CenterMessage("🎵", "Loading your music…", null, null)
                     state.songs.isEmpty() -> CenterMessage(
-                        "🎧", "No songs yet. Add music to your phone, or set up Google Drive sync.", "Set up Drive sync", onOpenSync,
+                        "🎧", "No songs yet. This app plays the songs in your Google Drive music folder — set up Drive sync, or add songs to the folder on your computer.", "Set up Drive sync", onOpenSync,
                     )
                     openGroup != null -> GroupDetail(openGroup!!, tab, state, bottomPad) { openGroup = null }
                     tab == TAB_SONGS -> {
@@ -311,17 +313,35 @@ private fun groupsFor(tab: Int, songs: List<Song>): List<Group> {
     if (tab == TAB_ARTISTS) {
         return artistGroups(songs).map { (name, list) -> Group("a:" + name.lowercase(), name, countLabel(list.size), list) }
     }
+    if (tab == TAB_GENRES) {
+        // Genres sorted automatically, with love songs as their own group at the top
+        val love = songs.filter { it.isLove }
+        val byGenre = songs.groupBy { it.autoGenre }
+            .map { (k, list) -> Group("g:$k", k, countLabel(list.size), list) }
+            .sortedWith(compareBy({ it.title == "Other" }, { it.title.lowercase() }))
+        return (if (love.isNotEmpty()) listOf(Group("g:love", SmartSort.LOVE, countLabel(love.size), love)) else emptyList()) + byGenre
+    }
+    if (tab == TAB_LANGUAGES) {
+        return songs.groupBy { it.language }
+            .map { (k, list) -> Group("l:$k", k, countLabel(list.size), list) }
+            .sortedWith(compareBy({ it.title == "Other" }, { -it.songs.size }))
+    }
     val grouped: Map<String, List<Song>> = when (tab) {
         TAB_ALBUMS -> songs.groupBy { "${it.albumId}" }
-        TAB_FOLDERS -> songs.groupBy { it.folder }
-        else -> songs.groupBy { it.genre }
+        else -> songs.groupBy { it.folder }
     }
     return grouped.map { (key, list) ->
         val first = list.first()
         when (tab) {
             TAB_ALBUMS -> Group(key, first.album, first.artist, list)
-            TAB_FOLDERS -> Group(key, key.substringAfterLast('/'), key + " · " + countLabel(list.size), list)
-            else -> Group(key, key, countLabel(list.size), list)
+            else -> {
+                // Show Drive folder names, e.g. "Русские", rather than the phone's Music/DriveSync/... path
+                val sub = key.removePrefix(MediaFiles.ROOT.trimEnd('/')).trim('/')
+                Group(
+                    key, if (sub.isEmpty()) "Top of your Drive folder" else sub.substringAfterLast('/'),
+                    (if (sub.isEmpty()) "Music Sync" else sub) + " · " + countLabel(list.size), list,
+                )
+            }
         }
     }.sortedBy { it.title.lowercase() }
 }

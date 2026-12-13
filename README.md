@@ -4,7 +4,7 @@ One Google Drive music folder, two apps that play the same songs:
 
 | | Samsung (Android app) | iPhone (web app) |
 |---|---|---|
-| Plays | Every song on the phone, plus the Drive songs | Drive songs (downloaded into the app) |
+| Plays | Only songs from the Google Drive folder | Only songs from the Google Drive folder |
 | Sync | Automatic in the background (Wi-Fi), or "Sync now" | When the app is opened, or "Sync now" |
 | Screen off / lock screen / earbud buttons | ✓ | ✓ |
 | Playlists (reorder, per-playlist shuffle/repeat), tags, sort & filter, artist sections, search, sleep timer | ✓ | ✓ |
@@ -68,7 +68,9 @@ You don't have to change anything in Google Drive yourself.
 6. Done. The songs play with no internet, keep playing with the screen locked, and work with the lock screen,
    Control Center and AirPods controls.
 
-To get new songs later: open the app and tap ⟳ → **Sync now**. Google may ask the friend to tap their account again, because
+New songs download automatically whenever the app is opened or brought back on screen. Songs in playlists come first,
+3 download at a time, failed downloads are retried, and an interrupted sync picks up where it left off.
+**Sync now** (⟳) and **Sync songs & playlists now** (Sharing) do the same thing on demand. Google may ask the friend to tap their account again, because
 web sign-ins only last about an hour. That takes one tap.
 
 **iPhone notes:** iPhones can't play `.ogg` or `.wma` files. MP3, M4A/AAC, WAV and FLAC are fine. The equalizer (coming later)
@@ -90,7 +92,17 @@ is Samsung-only, because routing audio through an equalizer stops screen-off pla
 - Only songs in the shared Drive folder can be shared. Songs that are only on your Samsung are left out.
 - Shared playlists update every time either app syncs.
 
-## Importing songs already on a phone (web app)
+## Automatic sorting
+- **Languages** tab: songs grouped by language, worked out from the letters in the title and artist
+  (Cyrillic = Russian, ə = Azerbaijani, ñ = Spanish, and so on).
+- **Genres** tab: uses the genre stored in the song file if there is one. Otherwise it looks up the artist's genre in
+  Apple's free public music catalog, once per artist, in the background. Genres are tidied into groups like Hip-Hop & Rap,
+  Pop, R&B & Soul, Rock and Latin. **❤️ Love songs** is found from words in the title (love, heart, любовь, amor…).
+- Sort any list by **Genre** or **Language** from the sort button too.
+
+## Importing songs already on a phone (removed)
+The apps now only play songs from the Drive folder, so this was removed. Put songs in the Drive folder instead.
+The old notes below are kept for reference only.
 In the web app, tap **Import** on the Songs tab (or ⟳ → **Import songs from this phone**), then pick music files.
 You can select many at once. They're copied into the app so they play offline.
 - Turn on **Also add them to the shared Drive folder** to upload them to Drive too. Then they reach your other

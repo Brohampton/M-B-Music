@@ -16,9 +16,12 @@ const SCOPE = "https://www.googleapis.com/auth/drive"; // reads the music folder
 const FILES = "https://www.googleapis.com/drive/v3/files";
 const FOLDER = "application/vnd.google-apps.folder";
 const AUDIO_EXT = {
-  mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", mp4: "audio/mp4", alac: "audio/mp4",
-  flac: "audio/flac", wav: "audio/wav", aif: "audio/aiff", aiff: "audio/aiff",
-  ogg: "audio/ogg", oga: "audio/ogg", opus: "audio/ogg", wma: "audio/x-ms-wma",
+  mp3: "audio/mpeg", mp2: "audio/mpeg", mp1: "audio/mpeg", mpga: "audio/mpeg",
+  m4a: "audio/mp4", m4b: "audio/mp4", m4p: "audio/mp4", mp4: "audio/mp4", alac: "audio/mp4", aac: "audio/aac",
+  flac: "audio/flac", wav: "audio/wav", aif: "audio/aiff", aiff: "audio/aiff", aifc: "audio/aiff", caf: "audio/x-caf",
+  ogg: "audio/ogg", oga: "audio/ogg", opus: "audio/ogg", spx: "audio/ogg", webm: "audio/webm", weba: "audio/webm",
+  wma: "audio/x-ms-wma", amr: "audio/amr", "3gp": "audio/3gpp", "3ga": "audio/3gpp", ac3: "audio/ac3", mka: "audio/x-matroska",
+  ape: "audio/x-ape", wv: "audio/x-wavpack", mid: "audio/midi", midi: "audio/midi",
 };
 
 // ------------------------------------------------------------ small helpers
@@ -173,7 +176,7 @@ async function listQuery(q) {
   let pageToken = null;
   do {
     const p = new URLSearchParams({
-      q, fields: "nextPageToken,files(id,name,mimeType,md5Checksum,size)", orderBy: "folder,name",
+      q, fields: "nextPageToken,files(id,name,mimeType,md5Checksum,size,shortcutDetails(targetId,targetMimeType))", orderBy: "folder,name",
       pageSize: "1000", supportsAllDrives: "true", includeItemsFromAllDrives: "true",
     });
     if (pageToken) p.set("pageToken", pageToken);
@@ -189,13 +192,18 @@ const listShared = () => listQuery(`sharedWithMe=true and mimeType='${FOLDER}' a
 const cleanName = (n) => n.replace(/[\\/:*?"<>|]/g, "_").trim() || "_";
 
 async function listSongsRecursive(rootId) {
-  const songs = [], queue = [[rootId, ""]], seen = new Set([rootId]);
+  const songs = [], queue = [[rootId, ""]], seen = new Set([rootId]), songIds = new Set();
   while (queue.length) {
     const [id, rel] = queue.shift();
-    for (const f of await listChildren(id, false)) {
+    for (const raw of await listChildren(id, false)) {
+      // Follow Drive shortcuts to the real song/folder they point to.
+      const f = raw.mimeType === "application/vnd.google-apps.shortcut" && raw.shortcutDetails?.targetId
+        ? { ...raw, id: raw.shortcutDetails.targetId, mimeType: raw.shortcutDetails.targetMimeType || "", md5Checksum: undefined, size: undefined }
+        : raw;
       if (f.mimeType === FOLDER) {
         if (!seen.has(f.id)) { seen.add(f.id); queue.push([f.id, rel + cleanName(f.name) + "/"]); }
-      } else if ((f.mimeType || "").startsWith("audio/") || AUDIO_EXT[ext(f.name)]) {
+      } else if (((f.mimeType || "").startsWith("audio/") || AUDIO_EXT[ext(f.name)]) && !songIds.has(f.id)) {
+        songIds.add(f.id);
         songs.push({ ...f, relDir: rel });
       }
     }
@@ -272,6 +280,119 @@ function artistGroups(list) {
   return [...m.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
 }
 
+// ------------------------------------------------------------ automatic sorting: language, genre, love songs
+// Same rules as the Samsung app (SmartSort.kt), so both apps group songs the same way.
+
+const Smart = (() => {
+  const LOVE = "❤️ Love songs";
+  const count = (re, t) => (t.match(re) || []).length;
+  function detect(t) {
+    if (!t || !t.trim()) return null;
+    if (/[əƏ]/.test(t)) return "Azerbaijani";
+    if (/[Ѐ-ӿ]/.test(t)) return /[іїєґІЇЄҐ]/.test(t) ? "Ukrainian" : "Russian";
+    if (/[֐-׿]/.test(t)) return "Hebrew";
+    if (/[پچژگ]/.test(t)) return "Persian";
+    if (/[؀-ۿ]/.test(t)) return "Arabic";
+    if (/[԰-֏]/.test(t)) return "Armenian";
+    if (/[Ⴀ-ჿ]/.test(t)) return "Georgian";
+    if (/[Ͱ-Ͽ]/.test(t)) return "Greek";
+    if (/[ऀ-ॿ]/.test(t)) return "Hindi";
+    if (/[가-힯]/.test(t)) return "Korean";
+    if (/[぀-ヿ]/.test(t)) return "Japanese";
+    if (/[一-鿿]/.test(t)) return "Chinese";
+    if (/[฀-๿]/.test(t)) return "Thai";
+    if (/[ğışĞİŞ]/.test(t)) return "Turkish";
+    if (/[ñ¿¡]/.test(t) || count(/\b(el|la|los|las|mi|tu|que|amor|corazón|quiero|noche|vida|con|para|por)\b/gi, t) >= 2) return "Spanish";
+    if (/[ãõ]/.test(t)) return "Portuguese";
+    if (/[œæàâçèêëîïôûù]/i.test(t) || count(/\b(je|tu|le|les|des|une|mon|ma|toi|moi|pas|c'est|j'ai)\b/gi, t) >= 2) return "French";
+    if (/[äöüß]/i.test(t)) return "German";
+    if (/[a-z]/i.test(t)) return "English";
+    return null;
+  }
+  function language(title, artist, album) {
+    const t = detect(title), a = detect(artist);
+    if (t && t !== "English") return t;
+    if (a && a !== "English") return a;
+    return t || detect(album) || a || "Other";
+  }
+  function normalizeGenre(raw) {
+    const g = (raw || "").trim().toLowerCase();
+    if (!g || ["unknown genre", "other", "unknown", "music"].includes(g)) return null;
+    const rules = [
+      [/rap|hip.?hop|trap|drill|grime/, "Hip-Hop & Rap"], [/r&b|rnb|r'n'b|soul|funk/, "R&B & Soul"],
+      [/reggaeton|latin|salsa|bachata|urbano|cumbia/, "Latin"], [/reggae|dancehall|afro/, "Reggae & Afrobeats"],
+      [/dance|electro|house|edm|techno|trance|dubstep/, "Dance & Electronic"], [/rock|metal|punk|alternative|indie|grunge/, "Rock & Alternative"],
+      [/chanson|шансон/, "Chanson"], [/pop|k-pop|j-pop/, "Pop"], [/country/, "Country"], [/jazz|blues/, "Jazz & Blues"],
+      [/classical|opera|orchestra/, "Classical"], [/gospel|christian|worship/, "Gospel & Christian"],
+      [/soundtrack|score|anime/, "Soundtracks"], [/folk|world|traditional/, "Folk & World"],
+    ];
+    for (const [re, name] of rules) if (re.test(g)) return name;
+    const t = raw.trim();
+    return t[0].toUpperCase() + t.slice(1);
+  }
+  const LOVE_WORDS = /\b(love|lovin|lover|loving|heart|baby|darling|kiss|romance|valentine|forever|my girl|sweetheart|amor|te amo|te quiero|corazón|mi vida|je t'aime|amour|mon cœur|ti amo|sevgi|sevgilim|sevirəm|eşq)\b|любов|люблю|любим|сердц|поцелу|нежн|милая|милый|родная|кохаю/i;
+  const RAP_HINTS = /\b(lil|young|yung|mc|21|nba|kodak|gunna)\b|\$/i;
+
+  const cache = () => store.get("artistGenres", {});
+  function genreFor(tag, artists) {
+    const fromTag = normalizeGenre(tag);
+    if (fromTag) return fromTag;
+    const c = cache();
+    for (const a of artists) { const g = normalizeGenre(c[a.toLowerCase()]); if (g) return g; }
+    if (artists.some((a) => RAP_HINTS.test(a))) return "Hip-Hop & Rap";
+    return "Other";
+  }
+
+  /** Ask Apple's free public music catalog for an artist's genre (JSONP works without any special access). */
+  function lookup(artist, country) {
+    return new Promise((resolve) => {
+      const cb = "itg_" + Math.random().toString(36).slice(2);
+      const s = document.createElement("script");
+      const done = (v) => { clearTimeout(timer); delete window[cb]; s.remove(); resolve(v); };
+      const timer = setTimeout(() => done(null), 9000);
+      window[cb] = (d) => {
+        const want = artist.toLowerCase();
+        const hit = (d?.results || []).find((r) => { const n = (r.artistName || "").toLowerCase(); return n === want || n.startsWith(want) || want.startsWith(n); });
+        done(hit ? hit.primaryGenreName || "" : "");
+      };
+      s.onerror = () => done(null);
+      s.src = `https://itunes.apple.com/search?term=${encodeURIComponent(artist)}&entity=musicArtist&limit=3&country=${country}&callback=${cb}`;
+      document.head.appendChild(s);
+    });
+  }
+
+  let learning = false;
+  /** Look up artists we don't know yet (one every ~3 s, max 60 per run), then re-sort. Each artist only once. */
+  async function learn() {
+    if (learning || !navigator.onLine) return;
+    const c = cache();
+    const todo = [...new Set(songs.flatMap((s) => s.artists))]
+      .filter((a) => a && a !== "Unknown artist" && !(a.toLowerCase() in c)).slice(0, 60);
+    if (!todo.length) return;
+    learning = true;
+    let learned = false;
+    try {
+      for (const a of todo) {
+        const cyr = /[Ѐ-ӿ]/.test(a);
+        let g = await lookup(a, cyr ? "ru" : "us");
+        if (g === "" && cyr) g = await lookup(a, "us");
+        if (g === null) break; // offline or blocked: try again another time
+        const cc = cache(); cc[a.toLowerCase()] = g; store.set("artistGenres", cc);
+        if (g) learned = true;
+        await sleep(3000);
+      }
+    } finally {
+      learning = false;
+      if (learned) {
+        for (const s of songs) s.autoGenre = genreFor(s.genre, s.artists);
+        if (tab === T_GENRES || tab === T_SONGS) render();
+      }
+    }
+  }
+
+  return { LOVE, language, genreFor, isLove: (t) => LOVE_WORDS.test(t || ""), learn };
+})();
+
 // ------------------------------------------------------------ library state
 
 let songs = [];             // all song records (without audio data)
@@ -279,7 +400,14 @@ let byId = new Map();
 const artUrls = new Map();  // song id -> object URL for its art
 
 async function loadLibrary() {
-  songs = (await DB.songs()).filter((s) => !s.excluded);
+  const all = await DB.songs();
+  // Drive songs only. Anything imported from the phone earlier is removed to keep the library clean.
+  const outside = all.filter((s) => s.local);
+  if (outside.length) {
+    for (const s of outside) { await DB.delAudio(s.id).catch(() => {}); await DB.delArt(s.id).catch(() => {}); await DB.delSong(s.id).catch(() => {}); }
+    log(`Removed ${plural(outside.length)} that weren't from the Drive folder (this app only plays Drive songs).`);
+  }
+  songs = all.filter((s) => !s.excluded && !s.local);
   for (const s of songs) {
     if (s.artist === "Unknown artist") {
       const f = fromFileName(s.name);
@@ -287,10 +415,14 @@ async function loadLibrary() {
     }
     s.artists = splitArtists(s.artist, s.title);
     if (!s.artists.length) s.artists = [s.artist];
+    s.language = Smart.language(s.title, s.artist, s.album);
+    s.autoGenre = Smart.genreFor(s.genre, s.artists);
+    s.love = Smart.isLove(s.title);
   }
   songs.sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" }));
   byId = new Map(songs.map((s) => [s.id, s]));
   render();
+  Smart.learn(); // look up genres for new artists in the background
 }
 
 async function artUrl(id) {
@@ -315,16 +447,16 @@ const artObserver = new IntersectionObserver((entries) => {
 
 // ------------------------------------------------------------ main screen
 
-const TABS = ["Songs", "Playlists", "Tags", "Artists", "Albums", "Genres", "Folders"];
-const T_SONGS = 0, T_PLAYLISTS = 1, T_TAGS = 2, T_ARTISTS = 3, T_ALBUMS = 4, T_GENRES = 5, T_FOLDERS = 6;
+const TABS = ["Songs", "Playlists", "Tags", "Artists", "Albums", "Genres", "Languages", "Folders"];
+const T_SONGS = 0, T_PLAYLISTS = 1, T_TAGS = 2, T_ARTISTS = 3, T_ALBUMS = 4, T_GENRES = 5, T_LANGUAGES = 6, T_FOLDERS = 7;
 let openPlaylist = null; // playlist id
 let openTag = null;      // tag id
-let tab = store.get("tab", 0); if (tab > 6) tab = 0;
+let tab = store.get("tab", 0); if (tab > 7) tab = 0;
 let openGroup = null;
 let query = "";
 let songSort = store.get("songSort", "title"), songTagFilter = null;
 let plSort = "custom", plTagFilter = null, plEditing = false, plListEditing = false, tagSort = "title";
-const SORTS = { custom: "Custom order", title: "Title A–Z", artist: "Artist", album: "Album", recent: "Recently added" };
+const SORTS = { custom: "Custom order", title: "Title A–Z", artist: "Artist", album: "Album", genre: "Genre", language: "Language", recent: "Recently added" };
 const plural = (n, w = "song") => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 function sortSongs(list, mode) {
@@ -332,6 +464,8 @@ function sortSongs(list, mode) {
   if (mode === "title") return by((s) => s.title);
   if (mode === "artist") return by((s) => s.artist + "\u0000" + s.album + "\u0000" + s.title);
   if (mode === "album") return by((s) => s.album + "\u0000" + s.title);
+  if (mode === "genre") return by((s) => (s.autoGenre === "Other" ? "\uffff" : s.autoGenre) + "\u0000" + s.artist + "\u0000" + s.title);
+  if (mode === "language") return by((s) => (s.language === "Other" ? "\uffff" : s.language) + "\u0000" + s.artist + "\u0000" + s.title);
   if (mode === "recent") return list.slice().sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
   return list;
 }
@@ -346,13 +480,24 @@ function groups(list) {
   if (tab === T_ARTISTS) {
     return artistGroups(list).map((g) => ({ key: g.name, title: g.name, sub: plural(g.items.length), items: g.items }));
   }
-  const key = { [T_ALBUMS]: (s) => s.album + "\u0000" + s.artist, [T_GENRES]: (s) => s.genre, [T_FOLDERS]: (s) => s.relDir || "(top folder)" }[tab];
+  const bucket = (fn) => { const m = new Map(); for (const s of list) { const k = fn(s); if (!m.has(k)) m.set(k, []); m.get(k).push(s); } return m; };
+  if (tab === T_GENRES) {
+    const love = list.filter((s) => s.love);
+    const gs = [...bucket((s) => s.autoGenre).entries()].map(([k, items]) => ({ key: "g:" + k, title: k, sub: plural(items.length), items }))
+      .sort((a, b) => (a.title === "Other") - (b.title === "Other") || a.title.localeCompare(b.title));
+    return (love.length ? [{ key: "g:love", title: Smart.LOVE, sub: plural(love.length), items: love }] : []).concat(gs);
+  }
+  if (tab === T_LANGUAGES) {
+    return [...bucket((s) => s.language).entries()].map(([k, items]) => ({ key: "l:" + k, title: k, sub: plural(items.length), items }))
+      .sort((a, b) => (a.title === "Other") - (b.title === "Other") || b.items.length - a.items.length);
+  }
+  const key = { [T_ALBUMS]: (s) => s.album + "\u0000" + s.artist, [T_FOLDERS]: (s) => s.relDir || "(top folder)" }[tab];
   const m = new Map();
   for (const s of list) { const k = key(s); if (!m.has(k)) m.set(k, []); m.get(k).push(s); }
   return [...m.entries()].map(([k, items]) => {
     const n = plural(items.length);
     if (tab === T_ALBUMS) return { key: k, title: items[0].album, sub: `${items[0].artist} · ${n}`, items };
-    if (tab === T_FOLDERS) return { key: k, title: k.replace(/\/$/, "").split("/").pop() || k, sub: `${k} · ${n}`, items };
+    if (tab === T_FOLDERS) return { key: k, title: k === "(top folder)" ? "Top of your Drive folder" : k.replace(/\/$/, "").split("/").pop(), sub: `${k === "(top folder)" ? "Music Sync" : k.replace(/\/$/, "")} · ${n}`, items };
     return { key: k, title: k, sub: n, items };
   }).sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" }));
 }
@@ -436,12 +581,11 @@ function render() {
   if (!songs.length && tab !== T_PLAYLISTS) {
     const signed = !!store.get("signedIn");
     main.innerHTML = `<div class="empty"><div class="big">🎧</div>${signed && store.get("folder")
-      ? "No songs yet. Tap Sync to download the songs from your Drive folder."
+      ? "No songs yet. Add songs to your Drive music folder, then tap Sync."
       : "No songs yet. Sign in with Google and choose the shared music folder to get started."}
-      <br><button class="pill primary" id="emptysync">Open sync</button>
-      <br><button class="pill" data-import="1" style="margin-top:10px">${icon("upload")}Import songs from ${ON_PHONE}</button></div>`;
+      <br><button class="pill primary" id="emptysync">Open sync</button></div>`;
     $("emptysync").onclick = () => openSheet("sync");
-    main.querySelector("[data-import]").onclick = () => startImport();
+
     return;
   }
 
@@ -474,7 +618,7 @@ function render() {
     }
     html += sortTagBar("songs", songSort, songTagFilter, false);
     html += `<div class="bar"><button class="pill primary" id="shuffleall">${icon("shuffle")}Shuffle all</button>
-      <button class="pill" data-import="1">${icon("upload")}Import</button>
+
       <span class="muted">${plural(shown.length)}</span></div>`;
     html += shown.length ? shown.map((s, i) => songRow(s, i)).join("") : `<div class="empty">No songs with that tag yet.</div>`;
   } else if (tab === T_ALBUMS || tab === T_ARTISTS) {
@@ -1575,7 +1719,7 @@ $("signin").onclick = () => Auth.signIn("pick");
 $("pickfolder").onclick = () => (Auth.token() ? pickFolder() : Auth.signIn("pick"));
 $("syncnow").onclick = () => runSync();
 $("review").onclick = () => reviewRemovals();
-document.querySelector("[data-import-btn]").onclick = () => startImport();
+
 
 async function pickFolder(folderId = null, trail = []) {
   try {
