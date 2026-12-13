@@ -27,10 +27,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -82,7 +84,11 @@ fun DriveMusicTheme(content: @Composable () -> Unit) {
         secondaryContainer = Color(0xFF1E2A26), onSecondaryContainer = Mint,
         outline = Color(0x33FFFFFF), outlineVariant = Color(0x1FFFFFFF),
     )
-    MaterialTheme(colorScheme = scheme, content = content)
+    MaterialTheme(colorScheme = scheme) {
+        // Default text/icon colour for every screen: near-white on our dark background
+        // (without this, any text that doesn't set its own colour comes out black).
+        CompositionLocalProvider(LocalContentColor provides scheme.onBackground, content = content)
+    }
 }
 
 // ---------------------------------------------------------------- Album art + colours

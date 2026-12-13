@@ -97,7 +97,9 @@ const Auth = {
     const t = store.get("token");
     return t && t.exp > Date.now() ? t.value : null;
   },
-  signIn(after) {
+  /** Minutes left on the current sign-in (web sign-ins last about an hour). */
+  minutesLeft() { const t = store.get("token"); return t ? (t.exp - Date.now()) / 60000 : 0; },
+  signIn(after, silent = false) {
     if (!CFG.clientId || CFG.clientId.startsWith("PASTE")) {
       alertBox("Setup needed", "The Google Client ID hasn't been added to config.js yet. See the README (web app section).");
       return;
@@ -105,22 +107,49 @@ const Auth = {
     const state = Math.random().toString(36).slice(2);
     store.set("oauth_state", state);
     store.set("after_signin", after || null);
+    store.set("silent_attempt", silent);
     const p = new URLSearchParams({
       client_id: CFG.clientId, redirect_uri: this.redirectUri(), response_type: "token",
       scope: SCOPE, include_granted_scopes: "true", state,
     });
+    const me = store.get("me");
+    if (me?.email) p.set("login_hint", me.email);
+    if (silent) p.set("prompt", "none"); // bounce through Google with no screens if it already knows you
     location.href = "https://accounts.google.com/o/oauth2/v2/auth?" + p.toString();
+  },
+  /**
+   * Quietly renew the sign-in (takes about a second, no taps) and come back to [after].
+   * Never while music is playing (the page reloads), and at most once every 2 minutes so it can't loop.
+   */
+  silentRenew(after) {
+    if (!store.get("signedIn") || store.get("silentBlocked")) return false;
+    if (!audio.paused) { store.set("renewWhenPaused", after); return false; }
+    if (Date.now() - store.get("silentAt", 0) < 120000) return false;
+    store.set("silentAt", Date.now());
+    this.signIn(after, true);
+    return true;
   },
   /** Called on page load: picks up the token Google sends back in the address. */
   handleRedirect() {
     if (!location.hash.includes("access_token") && !location.hash.includes("error=")) return null;
     const p = new URLSearchParams(location.hash.slice(1));
     history.replaceState(null, "", this.redirectUri());
-    if (p.get("error")) { log("Sign-in failed: " + p.get("error")); return null; }
+    const wasSilent = store.get("silent_attempt");
+    store.del("silent_attempt");
+    if (p.get("error")) {
+      if (wasSilent) {
+        // Google wants a tap (e.g. first time on this phone). Stop trying quietly until they sign in by hand.
+        store.set("silentBlocked", true);
+        log("Google needs you to sign in again — tap ⟳ → Sync now.");
+      } else log("Sign-in failed: " + p.get("error"));
+      store.del("after_signin");
+      return null;
+    }
     if (p.get("state") !== store.get("oauth_state")) { log("Sign-in ignored (state mismatch)"); return null; }
     store.set("token", { value: p.get("access_token"), exp: Date.now() + (Number(p.get("expires_in") || 3600) - 120) * 1000 });
     store.set("signedIn", true);
-    log("Signed in to Google Drive");
+    store.del("silentBlocked");
+    if (!wasSilent) log("Signed in to Google Drive");
     const after = store.get("after_signin");
     store.del("after_signin");
     return after;
@@ -488,6 +517,7 @@ $("main").addEventListener("click", (e) => {
   let el;
   if ((el = t("[data-menu]"))) { e.stopPropagation(); songMenu(el.dataset.menu); return; }
   if ((el = t("[data-import]"))) { e.stopPropagation(); startImport(); return; }
+  if ((el = t("[data-syncnow]"))) { e.stopPropagation(); runSync(); render(); return; }
   if ((el = t("[data-move]"))) {
     e.stopPropagation();
     const [key, to] = el.dataset.move.split("|"), [kind, from] = key.split(":");
@@ -604,7 +634,8 @@ function renderPlaylists() {
     if (!notAdded.length) continue;
     html += `<div class="label">From ${esc(f.name)}${f.device ? " · " + esc(f.device) : ""}</div>` + notAdded.map((sp) => `
       <div class="row"><div class="art" style="color:var(--a1)">${icon("queue")}</div>
-      <div class="meta"><div class="t">${esc(sp.name)}</div><div class="s">${plural(sp.songs.length)} · shared by ${esc(f.name)}</div></div>
+      <div class="meta"><div class="t">${esc(sp.name)}</div><div class="s">${plural(sp.songs.length)} · shared by ${esc(f.name)}${
+        sp.songs.some((id) => !byId.has(id)) ? ` · ${sp.songs.filter((id) => byId.has(id)).length} on ${ON_PHONE} so far` : ""}</div></div>
       <button class="pill primary" data-friendadd="${esc(f.email)}|${esc(sp.id)}">Add</button></div>`).join("");
   }
   return html;
@@ -640,6 +671,10 @@ function renderPlaylistDetail(pl) {
       <button class="stoggle${rep !== "off" ? " on" : ""}" id="plrep">${icon(rep === "one" ? "repeat1" : "repeat")}${rep === "all" ? "Repeat all" : rep === "one" ? "Repeat one" : "Repeat off"}</button>
     </div>`;
   if (all.length > 1) html += sortTagBar("pl", plSort, plTagFilter, true);
+  const missing = pl.ids.filter((id) => !String(id).startsWith("local:") && !byId.has(id)).length;
+  if (missing) html += `<div class="missing">${icon("sync")}<div><b>${plural(missing)} still downloading to ${ON_PHONE}</b>
+    <div class="muted">${syncing ? "Downloading now — keep Drive Music open." : "They'll appear here as soon as they're downloaded."}</div></div>
+    ${syncing ? "" : `<button class="pill primary" data-syncnow="1">Get them</button>`}</div>`;
   if (linked) html += `<div class="note">This playlist updates automatically when ${esc(pl.ownerName || "your friend")} changes it. Tap “Make my own copy” to edit it.</div>`;
   if (plEditing) html += `<div class="note">Use ⤒ to move a song to the top, or ↑ ↓ to move it one place.</div>`;
   if (!all.length) html += `<div class="empty">No songs yet. Tap “Add songs”.</div>`;
@@ -1015,17 +1050,14 @@ function drawSharing() {
         <input id="inviteemail" type="email" class="textin" placeholder="friend@gmail.com" autocomplete="off" style="margin-top:10px">
         <button class="btn primary" id="invitebtn">Invite</button></div>
       <p class="muted" id="sharestatus">${esc(Share.busy ? "Syncing playlists…" : store.get("shareStatus") || "")}</p>
-      <button class="btn" id="sharesync" ${signed ? "" : "disabled"}>${Share.busy ? "Syncing…" : "Sync playlists now"}</button>
+      <button class="btn" id="sharesync" ${signed ? "" : "disabled"}>${Share.busy || syncing ? "Syncing…" : "Sync songs & playlists now"}</button>
       <div style="height:30px"></div>
     </div>`;
   $("shareclose").onclick = () => { $("share").classList.remove("show"); render(); };
   if ($("sharesignin")) $("sharesignin").onclick = () => Auth.signIn("sharing");
   $("shareall").onchange = (e) => { store.set("shareAll", e.target.checked); Share.queue(); render(); };
   $("share").querySelectorAll("[data-auto]").forEach((cb) => cb.onchange = () => { Share.setAutoAdd(cb.dataset.auto, cb.checked); render(); toast(cb.checked ? "Their playlists will be added automatically" : "Auto-add off — added playlists are now yours"); });
-  $("sharesync").onclick = async () => {
-    $("sharestatus").textContent = "Syncing playlists…";
-    try { await Share.run(); } catch (e) { $("sharestatus").textContent = e instanceof AuthError ? "Sign in again to sync playlists." : "Couldn't sync: " + e.message; }
-  };
+  $("sharesync").onclick = () => { $("sharestatus").textContent = "Syncing songs and playlists…"; runSync({ openPanel: false }); };
   $("invitebtn").onclick = async () => {
     const email = $("inviteemail").value.trim();
     if (!email.includes("@")) return toast("Enter a Gmail address");
@@ -1100,6 +1132,7 @@ const Player = (() => {
       audio.addEventListener("loadedmetadata", seek);
     }
     if (autoplay) audio.play().catch(() => {});
+    registerMediaControls();
     updateUI();
     updateMediaSession();
     save();
@@ -1195,21 +1228,31 @@ const Player = (() => {
     const s = byId.get(currentId());
     if (!s) return;
     const art = await artUrl(s.id);
+    registerMediaControls();
     navigator.mediaSession.metadata = new MediaMetadata({
       title: s.title, artist: s.artist, album: s.album,
       artwork: art ? [{ src: art, sizes: "320x320", type: "image/jpeg" }] : [{ src: "icon-512.png", sizes: "512x512", type: "image/png" }],
     });
   }
-  if ("mediaSession" in navigator) {
+  /**
+   * Lock screen, Control Center, earbuds, car: previous / play-pause / next SONG.
+   * iPhone shows ±10-second buttons instead unless the "skip 10s" actions are explicitly switched off,
+   * and it forgets the handlers whenever a new song loads — so this runs again on every song and every play.
+   */
+  function registerMediaControls() {
+    if (!("mediaSession" in navigator)) return;
     const ms = navigator.mediaSession;
     const set = (a, h) => { try { ms.setActionHandler(a, h); } catch {} };
+    set("seekbackward", null);
+    set("seekforward", null);
     set("play", () => audio.play().catch(() => {}));
     set("pause", () => audio.pause());
+    set("stop", () => audio.pause());
     set("previoustrack", () => goPrev());   // earbud triple-tap / lock-screen back
     set("nexttrack", () => goNext());       // earbud double-tap / lock-screen forward
-    set("seekto", (d) => { if (d.seekTime != null) audio.currentTime = d.seekTime; });
-    // Deliberately no seekbackward/seekforward handlers: on iPhone those would replace next/previous with ±10s.
+    set("seekto", (d) => { if (d.seekTime != null) { audio.currentTime = d.seekTime; updatePosition(); } });
   }
+  registerMediaControls();
   function updatePosition() {
     if (!("mediaSession" in navigator) || !navigator.mediaSession.setPositionState) return;
     if (!isFinite(audio.duration) || audio.duration <= 0) return;
@@ -1219,7 +1262,8 @@ const Player = (() => {
   }
 
   audio.addEventListener("ended", () => goNext(true));
-  audio.addEventListener("play", () => { if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing"; updateUI(); });
+  audio.addEventListener("play", () => { registerMediaControls(); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing"; updateUI(); });
+  audio.addEventListener("playing", registerMediaControls);
   audio.addEventListener("pause", () => { if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused"; updateUI(); save(); });
   audio.addEventListener("loadedmetadata", async () => {
     updatePosition();
@@ -1577,27 +1621,90 @@ function setSyncStatus(text, frac) {
   $("syncprog").style.display = frac == null ? "none" : "block";
   if (frac != null) $("syncprog").firstElementChild.style.width = Math.round(frac * 100) + "%";
   const banner = $("syncbanner");
-  banner.textContent = text || "";
-  banner.classList.toggle("show", !!text && syncing);
+  banner.innerHTML = text ? `<div>${esc(text)}</div>${frac != null ? `<div class="bprog"><div style="width:${Math.round(frac * 100)}%"></div></div>` : ""}` : "";
+  banner.classList.toggle("show", !!text);
 }
 
-async function runSync() {
+/** Drive song IDs used by any playlist (yours, auto-added, or friends' shared ones) that aren't on this phone yet. */
+function missingPlaylistSongs() {
+  const want = new Set();
+  for (const p of Playlists.all()) for (const id of p.ids) if (!String(id).startsWith("local:")) want.add(id);
+  for (const f of Share.friends()) for (const sp of f.playlists) for (const id of sp.songs) want.add(id);
+  return [...want].filter((id) => !byId.has(id));
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Download one song with retries (bad signal, Google hiccups). Saves it the moment it's done. */
+async function downloadSong(r) {
+  let lastErr;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (attempt) await sleep(1500 * 2 ** (attempt - 1));
+    try {
+      if (Auth.minutesLeft() < 1.5) throw new AuthError("Sign-in about to expire");
+      const res = await drive(`${FILES}/${encodeURIComponent(r.id)}?alt=media&supportsAllDrives=true`, true);
+      const buf = await res.arrayBuffer();
+      if (r.size && buf.byteLength < Number(r.size) * 0.98) throw new Error("download was cut off");
+      const mime = AUDIO_EXT[ext(r.name)] || (r.mimeType?.startsWith("audio/") ? r.mimeType : "audio/mpeg");
+      const tags = await readTags(new Blob([buf], { type: mime }));
+      const art = tags.picture ? await shrinkArt(tags.picture) : null;
+      await DB.putAudio(r.id, buf);
+      if (art) await DB.putArt(r.id, art); else await DB.delArt(r.id).catch(() => {});
+      const folderName = r.relDir.replace(/\/$/, "").split("/").pop();
+      const fromName = fromFileName(r.name);
+      await DB.putSong({
+        id: r.id, name: r.name, relDir: r.relDir, md5: r.md5Checksum || null, size: Number(r.size || 0), mime,
+        title: (tags.title || "").trim() || fromName?.title || r.name.replace(/\.[^.]+$/, ""),
+        artist: (tags.artist || "").trim() || fromName?.artist || "Unknown artist",
+        album: (tags.album || "").trim() || folderName || "Unknown album",
+        genre: (typeof tags.genre === "string" ? tags.genre.trim() : "") || "Unknown genre",
+        hasArt: !!art, duration: 0, addedAt: Date.now(),
+        pendingRemoval: false, keptLocal: false, excluded: false,
+      });
+      artUrls.delete(r.id);
+      return;
+    } catch (e) {
+      if (e instanceof AuthError) throw e;
+      lastErr = e;
+      if (/QuotaExceeded|out of space|aborted/i.test(e.message || "")) throw e; // storage full: no point retrying
+      if (/error 40[34]/.test(e.message || "")) break; // no access / gone: retrying won't help
+    }
+  }
+  throw lastErr;
+}
+
+let syncWanted = false; // a sync got cut off and should continue when the app is back on screen
+
+/**
+ * Brings this phone in line with the Drive folder: downloads every missing song (songs in playlists first,
+ * 3 at a time, with retries), handles renames and removals, then syncs shared playlists.
+ * Safe to stop at any point — finished songs are saved and the next run continues where it left off.
+ */
+async function runSync(opts = {}) {
   if (syncing) return;
   const folder = store.get("folder");
   if (!folder) { openSheet("sync"); return Auth.token() ? pickFolder() : Auth.signIn("pick"); }
-  if (!Auth.token()) return Auth.signIn("sync");
-  if (!navigator.onLine) { toast("No internet connection"); return; }
+  if (!navigator.onLine) { if (!opts.quiet) toast("No internet connection"); syncWanted = true; return; }
+  if (Auth.minutesLeft() < 3) {
+    if (Auth.silentRenew("sync")) return;   // quick bounce through Google, then this runs again
+    if (!opts.quiet) Auth.signIn("sync");   // Google wants a tap
+    return;
+  }
 
   syncing = true;
+  syncWanted = false;
   renderSyncPanel();
   let wakeLock = null;
   try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
   try { await navigator.storage?.persist?.(); } catch {}
 
-  let downloaded = 0, failed = 0, moved = 0, newlyRemoved = 0;
+  let downloaded = 0, moved = 0, newlyRemoved = 0, total = 0, remoteCount = 0;
+  const failedNames = [];
+  let needsAuth = false, storageFull = false;
   try {
     setSyncStatus("Checking Google Drive…", 0);
     const remote = await listSongsRecursive(folder.id);
+    remoteCount = remote.length;
     const remoteIds = new Set(remote.map((r) => r.id));
     const local = new Map((await DB.songs()).map((s) => [s.id, s]));
     const todo = [];
@@ -1622,57 +1729,69 @@ async function runSync() {
       }
     }
 
-    for (let i = 0; i < todo.length; i++) {
-      const r = todo[i];
-      setSyncStatus(`Downloading ${i + 1} of ${todo.length}: ${r.name}`, i / todo.length);
-      try {
-        const res = await drive(`${FILES}/${encodeURIComponent(r.id)}?alt=media&supportsAllDrives=true`, true);
-        const buf = await res.arrayBuffer();
-        const mime = AUDIO_EXT[ext(r.name)] || (r.mimeType?.startsWith("audio/") ? r.mimeType : "audio/mpeg");
-        const tags = await readTags(new Blob([buf], { type: mime }));
-        const art = tags.picture ? await shrinkArt(tags.picture) : null;
-        await DB.putAudio(r.id, buf);
-        if (art) await DB.putArt(r.id, art); else await DB.delArt(r.id).catch(() => {});
-        const folderName = r.relDir.replace(/\/$/, "").split("/").pop();
-        await DB.putSong({
-          id: r.id, name: r.name, relDir: r.relDir, md5: r.md5Checksum || null, size: Number(r.size || 0), mime,
-          title: (tags.title || "").trim() || r.name.replace(/\.[^.]+$/, ""),
-          artist: (tags.artist || "").trim() || "Unknown artist",
-          album: (tags.album || "").trim() || folderName || "Unknown album",
-          genre: (typeof tags.genre === "string" ? tags.genre.trim() : "") || "Unknown genre",
-          hasArt: !!art, duration: 0, addedAt: Date.now(),
-          pendingRemoval: false, keptLocal: false, excluded: false,
-        });
-        artUrls.delete(r.id);
-        downloaded++;
-        if (downloaded % 10 === 0) await loadLibrary(); // show songs as they arrive
-      } catch (e) {
-        if (e instanceof AuthError) throw e;
-        failed++;
-        log(`Couldn't download "${r.name}": ${e.message}`);
-        if (/QuotaExceeded|out of space|aborted/i.test(e.message)) { log("Phone storage is full — stopping."); break; }
+    // Songs in playlists (including friends' shared ones) first, then everything else, newest names last.
+    const wanted = new Set(missingPlaylistSongs());
+    todo.sort((a, b) => (wanted.has(b.id) ? 1 : 0) - (wanted.has(a.id) ? 1 : 0));
+    total = todo.length;
+
+    let next = 0, finished = 0;
+    const show = (name) => setSyncStatus(
+      total ? `Downloading ${Math.min(finished + 1, total)} of ${total}${name ? ": " + name : ""} — keep Drive Music open` : "Checking…",
+      total ? finished / total : 0);
+    const worker = async () => {
+      while (next < todo.length && !needsAuth && !storageFull) {
+        const r = todo[next++];
+        show(r.name);
+        try {
+          await downloadSong(r);
+          downloaded++;
+          if (downloaded % 8 === 0) await loadLibrary(); // songs appear as they arrive
+        } catch (e) {
+          if (e instanceof AuthError) { needsAuth = true; break; }
+          if (/QuotaExceeded|out of space|aborted/i.test(e.message || "")) { storageFull = true; break; }
+          failedNames.push(r.name);
+          log(`Couldn't download "${r.name}": ${e.message}`);
+        }
+        finished++;
+        show();
       }
+    };
+    if (todo.length) await Promise.all([worker(), worker(), worker()]);
+
+    if (needsAuth) throw new AuthError("Sign-in expired");
+    if (storageFull) log(`${ON_PHONE[0].toUpperCase() + ON_PHONE.slice(1)} is out of storage space — stopped downloading. Free up space, then sync again.`);
+
+    try { await Share.run(); } catch (e) { if (e instanceof AuthError) throw e; }
+    await loadLibrary();
+
+    // Friends' playlists may point at songs we haven't got yet (e.g. just added) — fetch those too.
+    const stillMissing = missingPlaylistSongs().filter((id) => remoteIds.has(id));
+    if (stillMissing.length && !opts.second) {
+      syncing = false;
+      return await runSync({ ...opts, second: true });
     }
 
     const pending = (await DB.songs()).filter((s) => s.pendingRemoval).length;
     const parts = [`${downloaded} downloaded`];
     if (moved) parts.push(`${moved} moved/renamed`);
-    if (failed) parts.push(`${failed} failed`);
+    if (failedNames.length) parts.push(`${failedNames.length} failed (will retry next sync)`);
     if (pending) parts.push(`${pending} waiting for your OK to delete`);
-    const summary = parts.join(", ") + ` · ${remote.length} songs in the Drive folder`;
+    const summary = parts.join(", ") + ` · ${remoteCount} songs in the Drive folder · ${songs.length} on ${ON_PHONE}`;
     store.set("lastSync", { at: Date.now(), summary });
     log("Sync: " + summary);
     if (downloaded) toast(`${downloaded} new song${downloaded === 1 ? "" : "s"} added`);
-    try { await Share.run(); } catch (e) { if (e instanceof AuthError) throw e; }
+    else if (!opts.quiet) toast("Everything's up to date");
     if (newlyRemoved) setTimeout(reviewRemovals, 600);
   } catch (e) {
     if (e instanceof AuthError) {
-      log("Google sign-in expired — sign in again to continue syncing (finished songs are kept).");
-      toast("Sign in again to finish syncing");
-      store.set("after_signin", "sync");
+      syncWanted = true;
+      log(`Sign-in renewed mid-sync (${downloaded} of ${total} done so far; continuing).`);
+      syncing = false;
+      if (!Auth.silentRenew("sync") && !opts.quiet) toast("Tap ⟳ → Sync now to finish downloading");
     } else {
-      log("Sync failed: " + e.message);
-      toast("Sync failed — see Activity");
+      syncWanted = true;
+      log("Sync stopped: " + e.message + " — it will continue next time.");
+      if (!opts.quiet) toast("Sync paused — it will continue automatically");
     }
   } finally {
     syncing = false;
@@ -1680,6 +1799,7 @@ async function runSync() {
     setSyncStatus("", null);
     await loadLibrary();
     renderSyncPanel();
+    if ($("share").classList.contains("show")) drawSharing();
   }
 }
 
@@ -1719,14 +1839,36 @@ async function reviewRemovals() {
   await loadLibrary();
   Player.restore();
   updateUI();
+  showInstallTip();
 
   if (after === "pick") { openSheet("sync"); pickFolder(); }
-  else if (after === "sharing") { openSharing(); }
-  else if (after === "sync") { openSheet("sync"); runSync(); }
-  else {
-    // Sync automatically when the app opens (if signed in and it's been a while).
-    const last = store.get("lastSync");
-    if (store.get("folder") && Auth.token() && navigator.onLine && (!last || Date.now() - last.at > 6 * 3600 * 1000)) runSync();
-    else if (store.get("folder") && Auth.token() && navigator.onLine) Share.run().catch(() => {}); // quick playlist check
-  }
+  else if (after === "sharing") { openSharing(); runSync({ quiet: true }); }
+  else if (after === "sync") { runSync({ quiet: true }); }
+  else autoSync();
 })();
+
+/** Every time the app opens or comes back on screen: download anything new (quietly). */
+function autoSync() {
+  if (syncing || !store.get("folder") || !navigator.onLine) return;
+  const last = store.get("lastSync");
+  const due = syncWanted || !last || Date.now() - last.at > 10 * 60 * 1000 || missingPlaylistSongs().length > 0;
+  if (!due) return;
+  if (Auth.minutesLeft() >= 3) runSync({ quiet: true });
+  else Auth.silentRenew("sync");
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") setTimeout(autoSync, 800); });
+window.addEventListener("online", () => setTimeout(autoSync, 1500));
+audio.addEventListener("pause", () => {
+  const want = store.get("renewWhenPaused");
+  if (want) { store.del("renewWhenPaused"); setTimeout(() => { if (audio.paused) Auth.silentRenew(want); }, 4000); }
+});
+
+/** On iPhone, the app only gets full storage and screen-off playback when it's opened from the Home Screen. */
+function showInstallTip() {
+  const ios = DEVICE === "iPhone";
+  const standalone = navigator.standalone || matchMedia("(display-mode: standalone)").matches;
+  if (!ios || standalone || store.get("installTipShown")) return;
+  store.set("installTipShown", true);
+  alertBox("Add Drive Music to your Home Screen",
+    "For music with the screen off, earbud controls, and enough storage for your whole library: tap Share (the square with the arrow) → Add to Home Screen, then open Drive Music from the new icon.");
+}
